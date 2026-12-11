@@ -475,8 +475,16 @@ class TestFlexShardEagerRuntime(TestCase):
         model.layers[1].register_forward_hook(probe)
 
         x = torch.randn(4, 8, device="cuda")
+        # Over the local shards: after a forward the params stay unsharded.
+        optim = torch.optim.SGD(model.parameters(), lr=0.1)
+        ref_optim = torch.optim.SGD(reference.parameters(), lr=0.1)
         with torch.inference_mode():  # the first unshard runs in inference mode
             model(x)
+        # A forward without grad reshards only buckets that reshard after
+        # forward, as in FSDP2.
+        self.assertTrue(
+            all(bucket.is_unsharded != reshard_after_forward for bucket in buckets)
+        )
         persistent = [param for bucket in buckets for param in bucket.unsharded_params]
         # On one rank, the Shard and BucketedBlockShard buckets' full params view
         # their local shards in place, which reshard keeps; the head's mixed
@@ -489,8 +497,6 @@ class TestFlexShardEagerRuntime(TestCase):
             buffer for bucket in buckets[:2] for buffer in bucket.persistent_buffers
         ]
         buffers = buckets[2].persistent_buffers
-        optim = torch.optim.SGD(model.parameters(), lr=0.1)
-        ref_optim = torch.optim.SGD(reference.parameters(), lr=0.1)
         for step in range(3):
             if step == 1:
                 # Freezing a local shard after flex_shard() takes effect. The
